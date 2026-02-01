@@ -325,10 +325,24 @@ class TrafficAnalyzer:
         self.out = None
 
     def filter_valid_tracks(self, tracks: List[VehicleTrack]) -> List[VehicleTrack]:
-        """Lọc track quá ngắn để giảm đếm ảo."""
+        """
+        Lọc track quá ngắn để giảm đếm ảo (CẢI TIẾN)
+        Giảm threshold để không bỏ sót xe
+        """
         if self.min_track_frames <= 1:
             return tracks
-        return [t for t in tracks if len(t.positions) >= self.min_track_frames]
+        
+        # Chỉ lọc track CỰC ngắn (< 5 frame) - có thể là noise
+        # Track >= 5 frame được coi là hợp lệ
+        min_threshold = min(5, self.min_track_frames)
+        valid_tracks = [t for t in tracks if len(t.positions) >= min_threshold]
+        
+        # Log để debug
+        if len(valid_tracks) < len(tracks):
+            filtered_count = len(tracks) - len(valid_tracks)
+            logger.debug(f"📊 Filtered {filtered_count} tracks (< {min_threshold} frames)")
+        
+        return valid_tracks
         
     def load_video(self) -> bool:
         """
@@ -621,7 +635,8 @@ class TrafficAnalyzer:
     
     def detect_line_crossing(self):
         """
-        Kiểm tra phương tiện nào vừa cắt qua counting line
+        Kiểm tra phương tiện nào vừa cắt qua counting line (CẢI TIẾN)
+        Hỗ trợ đếm 2 chiều: từ trên xuống VÀ từ dưới lên
         
         Returns:
             List[int]: Danh sách track_id của xe vừa cắt qua
@@ -641,10 +656,16 @@ class TrafficAnalyzer:
             # Nếu chưa qua line mà bây giờ qua rồi
             if not track.crossed_line:
                 if self.counting_line_type == 'horizontal':
-                    # Line ngang: kiểm tra Y-coordinate
-                    if prev_pos[1] < self.counting_line_y <= curr_pos[1]:
+                    # Line ngang: kiểm tra cả 2 chiều
+                    # Từ trên xuống (prev < line <= curr)
+                    crossed_down = prev_pos[1] < self.counting_line_y <= curr_pos[1]
+                    # Từ dưới lên (prev > line >= curr)
+                    crossed_up = prev_pos[1] > self.counting_line_y >= curr_pos[1]
+                    
+                    if crossed_down or crossed_up:
                         track.crossed_line = True
                         crossed_ids.append(track_id)
+                        logger.debug(f"🚗 Track {track_id} crossed line at Y={curr_pos[1]:.0f}")
         
         return crossed_ids
     
@@ -865,7 +886,9 @@ class TrafficAnalyzer:
                 
                 # Check line crossing
                 crossed = self.detect_line_crossing()
-                self.vehicle_count += len(crossed)
+                if len(crossed) > 0:
+                    self.vehicle_count += len(crossed)
+                    logger.info(f"🚗 Frame {frame_id}: {len(crossed)} xe qua line → Tổng: {self.vehicle_count}")
                 
                 # Draw results
                 result_frame = self.draw_results(frame, frame_id)

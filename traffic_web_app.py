@@ -81,7 +81,17 @@ with st.sidebar:
     reid_iou_threshold = st.slider("ReID IoU Threshold", 0.1, 0.9, 0.25, 0.05)
     max_age = st.slider("Max Age (frames)", 5, 300, 60, 5)
     reid_max_age = st.slider("ReID Max Age (frames)", 10, 600, 150, 10)
-    min_track_frames = st.slider("Min Track Frames", 1, 120, 10, 1)
+    
+    min_track_frames = st.slider(
+        "Min Track Frames", 
+        1, 120, 5, 1,
+        help="Số frame tối thiểu để track hợp lệ. GIẢM xuống 5 để không bỏ sót xe!"
+    )
+    
+    if min_track_frames > 10:
+        st.warning(f"⚠️ Min Track Frames = {min_track_frames} có thể BỎ SÓT nhiều xe! Khuyến nghị: ≤ 5")
+    elif min_track_frames <= 5:
+        st.success(f"✓ Min Track Frames = {min_track_frames} - Đếm chính xác!")
 
     st.markdown("---")
     st.markdown("### Calibration (Pixels → Meters)")
@@ -238,7 +248,6 @@ with col_video:
 
 with col_stats:
     st.markdown("### Thống Kê Nhanh")
-    k1, k2, k3 = st.columns(3)
     
     # Sử dụng thống kê real-time nếu đang xử lý, không thì dùng last_summary
     if app.is_running and app.current_stats_realtime:
@@ -251,13 +260,27 @@ with col_stats:
     avg_speed = stats_source.get("avg_speed", 0.0)
     max_speed = stats_source.get("max_speed", 0.0)
     
-    with k1:
-        st.metric(label="Xe Đã Quét (hợp lệ)", value=total_vehicles)
-    with k2:
-        st.metric(label="Tốc Độ TB", value=f"{avg_speed:.1f} km/h")
-    with k3:
-        st.metric(label="Tốc Độ Max", value=f"{max_speed:.1f} km/h")
-    st.caption(f"Xe qua line: {vehicles_passed}")
+    # Hiển thị metrics với màu sắc
+    col_m1, col_m2 = st.columns(2)
+    with col_m1:
+        st.metric(
+            label="🚗 Xe Đang Theo Dõi", 
+            value=total_vehicles,
+            help="Số xe hiện đang được track trong frame"
+        )
+    with col_m2:
+        st.metric(
+            label="✅ Xe Qua Line", 
+            value=vehicles_passed,
+            delta=f"+{vehicles_passed}" if vehicles_passed > 0 else None,
+            help="Số xe đã cắt qua counting line (đếm cả 2 chiều)"
+        )
+    
+    col_m3, col_m4 = st.columns(2)
+    with col_m3:
+        st.metric(label="⚡ Tốc Độ TB", value=f"{avg_speed:.1f} km/h")
+    with col_m4:
+        st.metric(label="🏁 Tốc Độ Max", value=f"{max_speed:.1f} km/h")
 
     st.markdown("---")
     st.markdown("### Phân Loại Xe")
