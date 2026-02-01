@@ -4,6 +4,7 @@
 
 ```bash
 pip install -r requirements.txt
+
 ```
 
 ## Bước 2: Khởi Động (30 giây)
@@ -15,7 +16,8 @@ START_WEB_APP.bat
 
 **Linux/Mac:**
 ```bash
-streamlit run traffic_web_app.py --server.port 5173
+streamlit run traffic_web_app.py --server.port 5173 k chạy đc
+python -m streamlit run traffic_web_app.py --server.port 5173
 ```
 
 ## Bước 3: Sử Dụng (2 phút)

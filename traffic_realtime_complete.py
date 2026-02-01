@@ -63,6 +63,19 @@ with st.sidebar:
         "Xe (meters)", 1.0, 20.0, 4.5,
         disabled=st.session_state.is_processing
     )
+    
+    st.markdown("---")
+    st.markdown("### 📍 Vị Trí Đường Kẻ")
+    counting_line_position = st.slider(
+        "Vị trí đường đếm xe (% từ trên xuống)",
+        min_value=10,
+        max_value=90,
+        value=67,
+        step=1,
+        disabled=st.session_state.is_processing,
+        help="Kéo để thay đổi vị trí đường kẻ đếm xe"
+    )
+    st.caption(f"Đường kẻ ở vị trí: {counting_line_position}% chiều cao video")
 
 # ==================== HEADER ====================
 st.markdown("# 🚦 Xử Lý Video Trực Tiếp")
@@ -147,7 +160,7 @@ with col_stats:
         st.write("_(chưa có dữ liệu)_")
 
 # ==================== PROCESSING FUNCTION ====================
-def process_video_realtime(video_path, model_path, conf_threshold, pixels_per_meter):
+def process_video_realtime(video_path, model_path, conf_threshold, pixels_per_meter, counting_line_position):
     """Xử lý video real-time với YOLO + ByteTrack"""
     
     # Vehicle classes
@@ -178,8 +191,8 @@ def process_video_realtime(video_path, model_path, conf_threshold, pixels_per_me
     
     st.session_state.output_video_path = output_path
     
-    # Counting line
-    counting_line_y = int(height * 2 / 3)
+    # Counting line (sử dụng vị trí do người dùng chọn)
+    counting_line_y = int(height * counting_line_position / 100)
     
     # Tracking
     tracks = {}
@@ -370,7 +383,8 @@ if start_btn:
             video_path=video_source,
             model_path=model_choice,
             conf_threshold=conf_threshold,
-            pixels_per_meter=pixels_per_meter
+            pixels_per_meter=pixels_per_meter,
+            counting_line_position=counting_line_position
         )
         
         st.rerun()

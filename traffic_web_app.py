@@ -43,6 +43,10 @@ class AppState:
         self.processing_progress: float = 0.0  # 0.0 to 1.0
         self.current_frame_display: int = 0
         self.total_frames_expected: int = 0
+        self.current_frame_image = None  # Lưu frame hiện tại để hiển thị
+        self.current_stats_realtime: Dict[str, Any] = {}  # Thống kê real-time
+        self.last_update_time: float = 0.0  # Thời gian update lần cuối
+        self.frame_skip_count: int = 0  # Đếm số frame skip để tối ưu
 
     def log(self, msg: str):
         self.log_lines.append(msg)
@@ -81,8 +85,36 @@ with st.sidebar:
 
     st.markdown("---")
     st.markdown("### Calibration (Pixels → Meters)")
+    st.info("⚠️ **QUAN TRỌNG**: Calibration chính xác = Tốc độ chính xác!")
+    
     car_length_pixels = st.number_input("Chiều dài xe (pixels)", min_value=10, max_value=2000, value=150)
     car_length_meters = st.number_input("Chiều dài thực (m)", min_value=1.0, max_value=20.0, value=4.5)
+    
+    # Tính và hiển thị tỷ lệ
+    pixels_per_meter = car_length_pixels / car_length_meters
+    st.metric("Pixels/Meter", f"{pixels_per_meter:.1f}")
+    
+    # Cảnh báo nếu không hợp lý
+    if pixels_per_meter < 10 or pixels_per_meter > 100:
+        st.warning(f"⚠️ Tỷ lệ {pixels_per_meter:.1f} px/m có vẻ không hợp lý! Thường: 20-60 px/m")
+        st.caption("💡 Tips: Đo lại chiều dài xe trong video chính xác hơn")
+    else:
+        st.success(f"✓ Tỷ lệ hợp lý: {pixels_per_meter:.1f} px/m")
+    
+    with st.expander("📖 Hướng dẫn Calibration"):
+        st.markdown("""
+        **Cách đo chính xác:**
+        1. Pause video ở frame có xe rõ ràng
+        2. Dùng công cụ đo (Paint, Photoshop, etc.) đo chiều dài xe trong video (pixels)
+        3. Tra Google chiều dài thực xe đó (meters)
+        4. Nhập 2 giá trị vào đây
+        
+        **Ví dụ:**
+        - Sedan: ~4.5m
+        - SUV: ~5m
+        - Truck: ~6-8m
+        - Bus: ~10-12m
+        """)
 
     st.markdown("---")
     st.markdown("### Counting Line")
@@ -91,6 +123,36 @@ with st.sidebar:
 
 # ---------------------- HEADER ----------------------
 st.markdown("""
+<style>
+    /* Tối ưu hiển thị video */
+    .stImage img {
+        max-height: 600px !important;
+        width: auto !important;
+        object-fit: contain !important;
+        margin: 0 auto !important;
+        display: block !important;
+    }
+    
+    /* Video container responsive */
+    [data-testid="stImage"] {
+        display: flex !important;
+        justify-content: center !important;
+        align-items: center !important;
+        max-height: 650px !important;
+        overflow: hidden !important;
+    }
+    
+    /* Progress bar */
+    .stProgress > div > div {
+        background-color: #00c853 !important;
+    }
+    
+    /* Metrics */
+    [data-testid="stMetricValue"] {
+        font-size: 1.5rem !important;
+    }
+</style>
+
 <div style="display:flex; align-items:center; gap:12px;">
   <div style="font-size:28px; font-weight:700;">Hệ Thống Giám Sát Giao Thông</div>
   <div style="background:#eef2ff; color:#3b82f6; padding:4px 10px; border-radius:999px; font-size:14px;">Real-time Vehicle Detection System</div>
@@ -130,6 +192,43 @@ with col_video:
     video_placeholder = st.empty()
     progress_placeholder = st.empty()
     frame_info_placeholder = st.empty()
+    
+    # Hiển thị video real-time khi đang xử lý
+    if app.is_running and app.current_frame_image is not None:
+        try:
+            # Resize video để fit màn hình (giữ tỷ lệ, max height 600px)
+            import cv2
+            h, w = app.current_frame_image.shape[:2]
+            max_height = 600
+            if h > max_height:
+                ratio = max_height / h
+                new_w = int(w * ratio)
+                new_h = max_height
+                resized_frame = cv2.resize(app.current_frame_image, (new_w, new_h))
+            else:
+                resized_frame = app.current_frame_image
+            
+            video_placeholder.image(
+                resized_frame, 
+                channels="RGB", 
+                use_container_width=True,
+                caption=f"🎬 Frame {app.current_frame_display}/{app.total_frames_expected} | FPS: {app.current_stats_realtime.get('fps', 0):.1f}"
+            )
+            progress_placeholder.progress(
+                app.processing_progress, 
+                text=f"⏳ {app.processing_progress*100:.1f}% - Frame {app.current_frame_display}/{app.total_frames_expected}"
+            )
+        except Exception as e:
+            video_placeholder.warning(f"⚠️ Đang xử lý frame {app.current_frame_display}...")
+    elif app.output_video_path and os.path.exists(app.output_video_path) and not app.is_running:
+        # Hiển thị video đã hoàn thành
+        try:
+            st.video(app.output_video_path)
+        except Exception as e:
+            st.error(f"❌ Không thể load video: {str(e)}")
+            st.info(f"📁 File path: {app.output_video_path}")
+    else:
+        video_placeholder.info("📹 Video sẽ hiển thị ở đây khi bắt đầu xử lý")
 
     # Logs
     st.markdown("### Lịch Sử Phiên")
@@ -140,10 +239,17 @@ with col_video:
 with col_stats:
     st.markdown("### Thống Kê Nhanh")
     k1, k2, k3 = st.columns(3)
-    total_vehicles = app.last_summary.get("total_vehicles", 0)
-    vehicles_passed = app.last_summary.get("vehicle_count", 0)
-    avg_speed = app.last_summary.get("avg_speed", 0.0)
-    max_speed = app.last_summary.get("max_speed", 0.0)
+    
+    # Sử dụng thống kê real-time nếu đang xử lý, không thì dùng last_summary
+    if app.is_running and app.current_stats_realtime:
+        stats_source = app.current_stats_realtime
+    else:
+        stats_source = app.last_summary
+    
+    total_vehicles = stats_source.get("total_vehicles", 0)
+    vehicles_passed = stats_source.get("vehicle_count", 0)
+    avg_speed = stats_source.get("avg_speed", 0.0)
+    max_speed = stats_source.get("max_speed", 0.0)
     
     with k1:
         st.metric(label="Xe Đã Quét (hợp lệ)", value=total_vehicles)
@@ -155,7 +261,12 @@ with col_stats:
 
     st.markdown("---")
     st.markdown("### Phân Loại Xe")
-    breakdown = app.last_summary.get("breakdown", {})
+    
+    # Sử dụng breakdown real-time nếu đang xử lý
+    if app.is_running and app.current_stats_realtime:
+        breakdown = app.current_stats_realtime.get("breakdown", {})
+    else:
+        breakdown = app.last_summary.get("breakdown", {})
     
     if breakdown:
         for class_name, count in sorted(breakdown.items(), key=lambda x: x[1], reverse=True):
@@ -380,9 +491,32 @@ def run_analysis_thread(video_path: str):
         app.log("⏳ Đang xử lý video...")
         app.processing_progress = 0.0
 
-        def on_progress(frac: float, frame_idx: int, total_frames: int):
+        def on_progress(frac: float, frame_idx: int, total_frames: int, frame_bgr=None, stats=None):
             # Update progress fraction 0.0-1.0
             app.processing_progress = frac
+            app.current_frame_display = frame_idx
+            
+            # Chỉ update frame mỗi 5 frame để giảm lag (skip frames)
+            current_time = time.time()
+            should_update = (frame_idx % 5 == 0) or (current_time - app.last_update_time > 0.3)
+            
+            if should_update:
+                # Lưu frame hiện tại để hiển thị (chuyển BGR to RGB)
+                if frame_bgr is not None:
+                    app.current_frame_image = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+                
+                # Cập nhật thống kê real-time
+                if stats:
+                    # Thêm FPS vào stats
+                    if current_time - app.last_update_time > 0:
+                        stats['fps'] = 1.0 / max(current_time - app.last_update_time, 0.001)
+                    app.current_stats_realtime = stats
+                
+                app.last_update_time = current_time
+            else:
+                app.frame_skip_count += 1
+            if stats:
+                app.current_stats_realtime = stats
 
         ok = analyzer._continue_processing(progress_callback=on_progress)
         
@@ -524,13 +658,24 @@ st.caption("Powered by Ultralytics YOLOv8, ByteTrack, OpenCV | ITS Traffic Analy
 
 # Auto-refresh UI while processing to enable live updates
 if app.is_running:
-    st.info("⏳ Đang xử lý video... Kết quả sẽ hiển thị ngay khi hoàn tất.")
+    # Hiển thị thông tin đang xử lý
+    frame_text = f"Frame {app.current_frame_display}/{app.total_frames_expected}" if app.total_frames_expected > 0 else "Đang xử lý..."
+    
+    col_info1, col_info2 = st.columns([3, 1])
+    with col_info1:
+        st.info(f"⏳ {frame_text} - Đang xử lý với ByteTrack + OpenCV")
+    with col_info2:
+        if app.current_stats_realtime.get('fps'):
+            st.metric("FPS", f"{app.current_stats_realtime['fps']:.1f}")
+    
     try:
         progress_frac = min(max(app.processing_progress, 0.0), 1.0)
-        st.progress(progress_frac, key="processing_progress_bar")
+        st.progress(progress_frac, text=f"Tiến độ: {progress_frac*100:.1f}%")
     except Exception:
         pass
-    time.sleep(0.8)
+    
+    # Tối ưu refresh rate để giảm lag (3-5 FPS là đủ cho monitoring)
+    time.sleep(0.3)  # 3-4 FPS refresh rate - mượt mà hơn, ít lag
     st.rerun()
 
 

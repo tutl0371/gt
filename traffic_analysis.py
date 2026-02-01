@@ -190,18 +190,47 @@ class VehicleTrack:
         return self.bboxes[-1] if self.bboxes else None
     
     def add_speed(self, speed: float):
-        """Thêm tốc độ vào lịch sử"""
-        self.speed_history.append(speed)
+        """
+        Thêm tốc độ vào lịch sử (với filtering)
+        Chỉ chấp nhận tốc độ hợp lý: 0-120 km/h
+        """
+        # Filter: Bỏ qua tốc độ bất thường
+        if 0 <= speed <= 120:
+            self.speed_history.append(speed)
     
     def get_average_speed(self) -> float:
-        """Tính tốc độ trung bình"""
+        """
+        Tính tốc độ trung bình (có smoothing)
+        Bỏ qua 20% giá trị cao nhất và thấp nhất
+        """
         if not self.speed_history:
             return 0.0
-        return sum(self.speed_history) / len(self.speed_history)
+        
+        if len(self.speed_history) < 5:
+            return sum(self.speed_history) / len(self.speed_history)
+        
+        # Sort và bỏ outliers
+        sorted_speeds = sorted(self.speed_history)
+        trim_count = max(1, len(sorted_speeds) // 5)  # 20%
+        trimmed = sorted_speeds[trim_count:-trim_count]
+        
+        return sum(trimmed) / len(trimmed) if trimmed else 0.0
     
     def get_max_speed(self) -> float:
-        """Lấy tốc độ cao nhất"""
-        return max(self.speed_history) if self.speed_history else 0.0
+        """
+        Lấy tốc độ cao nhất (filtered)
+        Lấy giá trị 95th percentile thay vì max để tránh outlier
+        """
+        if not self.speed_history:
+            return 0.0
+        
+        if len(self.speed_history) < 10:
+            return max(self.speed_history)
+        
+        # Lấy 95th percentile
+        sorted_speeds = sorted(self.speed_history)
+        idx_95 = int(len(sorted_speeds) * 0.95)
+        return sorted_speeds[idx_95]
 
 
 # ==================== MAIN TRAFFIC ANALYZER ====================
@@ -365,7 +394,7 @@ class TrafficAnalyzer:
     def set_calibration(self, reference_object_pixels: int, 
                        reference_object_meters: float = 4.5):
         """
-        Calibrate tỷ lệ pixel → mét
+        Calibrate tỷ lệ pixel → mét (CẢI TIẾN)
         
         Ví dụ: Xe dài ~4.5m, trong video dài 150 pixels
                → pixels_per_meter = 150 / 4.5 = 33.33
@@ -374,12 +403,21 @@ class TrafficAnalyzer:
             reference_object_pixels: Chiều dài object trong video (pixels)
             reference_object_meters: Chiều dài thực tế (meters)
         """
-        if reference_object_pixels <= 0:
+        if reference_object_pixels <= 0 or reference_object_meters <= 0:
             logger.error("❌ Invalid reference object size")
             return
         
         self.pixels_per_meter = reference_object_pixels / reference_object_meters
-        logger.info(f"📏 Calibration set: {self.pixels_per_meter:.2f} pixels/meter")
+        
+        # Cảnh báo nếu calibration không hợp lý
+        if self.pixels_per_meter < 10 or self.pixels_per_meter > 100:
+            logger.warning(f"⚠️  Calibration có vẻ không chính xác: {self.pixels_per_meter:.2f} px/m")
+            logger.warning(f"    Thông thường: 20-60 px/m tùy góc camera")
+            logger.warning(f"    Kiểm tra lại: {reference_object_pixels}px = {reference_object_meters}m")
+        else:
+            logger.info(f"📏 Calibration OK: {self.pixels_per_meter:.2f} pixels/meter")
+            logger.info(f"   → 1 meter = {self.pixels_per_meter:.1f} pixels")
+            logger.info(f"   → 10 meters = {self.pixels_per_meter * 10:.0f} pixels")
     
     def detect_vehicles(self, frame: np.ndarray) -> List[Detection]:
         """
@@ -612,7 +650,7 @@ class TrafficAnalyzer:
     
     def calculate_speed(self, track_id: int) -> float:
         """
-        Tính tốc độ của phương tiện
+        Tính tốc độ của phương tiện (CẢI TIẾN)
         
         Args:
             track_id: ID của track
@@ -624,34 +662,52 @@ class TrafficAnalyzer:
         if not track or len(track.positions) < 2:
             return 0.0
         
-        # Lấy 2 vị trí cách nhau 5 frame
-        if len(track.positions) < 6:
-            interval = 1
-        else:
-            interval = 5
+        # Cần ít nhất 10 frame để tính tốc độ chính xác
+        if len(track.positions) < 10:
+            return 0.0
         
-        prev_pos = track.positions[-interval - 1]
-        curr_pos = track.positions[-1]
+        # Lấy nhiều điểm để tính trung bình (giảm noise)
+        # Dùng 20 frame gần nhất hoặc toàn bộ nếu ít hơn
+        num_points = min(20, len(track.positions))
         
-        # Tính khoảng cách pixel
-        delta_x = curr_pos[0] - prev_pos[0]
-        delta_y = curr_pos[1] - prev_pos[1]
-        delta_pixels = np.sqrt(delta_x**2 + delta_y**2)
+        # Tính tổng khoảng cách di chuyển trong num_points frame
+        total_distance_px = 0.0
+        valid_intervals = 0
         
-        # Tính thời gian
-        delta_time = interval / self.fps  # giây
+        for i in range(len(track.positions) - num_points, len(track.positions) - 1):
+            curr_pos = track.positions[i]
+            next_pos = track.positions[i + 1]
+            
+            delta_x = next_pos[0] - curr_pos[0]
+            delta_y = next_pos[1] - curr_pos[1]
+            distance = np.sqrt(delta_x**2 + delta_y**2)
+            
+            # Bỏ qua các chuyển động bất thường (nhảy vọt)
+            if distance < 100:  # Max 100 pixels/frame
+                total_distance_px += distance
+                valid_intervals += 1
+        
+        if valid_intervals == 0:
+            return 0.0
+        
+        # Tính thời gian (số frame / FPS)
+        delta_time = valid_intervals / self.fps  # giây
         
         if delta_time == 0:
             return 0.0
         
         # Tính vận tốc
-        velocity_pixels_per_sec = delta_pixels / delta_time
+        velocity_pixels_per_sec = total_distance_px / delta_time
         velocity_meters_per_sec = velocity_pixels_per_sec / self.pixels_per_meter
         velocity_kmh = velocity_meters_per_sec * 3.6
         
-        # Bộ lọc: tốc độ thực tế nên < 150 km/h
-        if velocity_kmh > 150:
-            velocity_kmh = 0.0
+        # Filter: Tốc độ hợp lý cho giao thông thường 0-120 km/h
+        if velocity_kmh < 0 or velocity_kmh > 120:
+            return 0.0
+        
+        # Nếu tốc độ quá thấp (< 5 km/h), coi như đứng yên
+        if velocity_kmh < 5:
+            return 0.0
         
         return velocity_kmh
     
@@ -754,10 +810,13 @@ class TrafficAnalyzer:
         
         return result_frame
     
-    def _continue_processing(self, progress_callback: Optional[Callable[[float, int, int], None]] = None) -> bool:
+    def _continue_processing(self, progress_callback: Optional[Callable[[float, int, int, object, dict], None]] = None) -> bool:
         """
         Tiếp tục xử lý video sau khi load_video() đã được gọi
         (Dùng để tách initialization ra khỏi processing)
+        
+        Args:
+            progress_callback: Callback nhận (frac, frame_idx, total_frames, frame_bgr, stats)
         
         Returns:
             bool: True nếu thành công
@@ -820,13 +879,37 @@ class TrafficAnalyzer:
                 self.out.write(result_frame)
                 frames_written += 1
                 
-                # Progress
+                # Tính toán thống kê real-time
+                current_stats = {
+                    'total_vehicles': len(self.tracks),
+                    'vehicle_count': self.vehicle_count,
+                    'breakdown': {},
+                    'avg_speed': 0.0,
+                    'max_speed': 0.0
+                }
+                
+                # Phân loại theo class
+                speeds = []
+                for track in self.tracks.values():
+                    current_stats['breakdown'][track.class_name] = current_stats['breakdown'].get(track.class_name, 0) + 1
+                    if len(track.speed_history) > 0:
+                        speeds.extend(track.speed_history)
+                
+                if speeds:
+                    current_stats['avg_speed'] = sum(speeds) / len(speeds)
+                    current_stats['max_speed'] = max(speeds)
+                
+                # Progress callback với frame và stats
                 if progress_callback:
                     try:
                         frac = min(max((frame_id + 1) / max(1, self.total_frames), 0.0), 1.0)
-                        progress_callback(frac, frame_id + 1, self.total_frames)
-                    except Exception:
-                        pass
+                        progress_callback(frac, frame_id + 1, self.total_frames, result_frame.copy(), current_stats)
+                    except Exception as e:
+                        # Fallback nếu callback không hỗ trợ đủ tham số
+                        try:
+                            progress_callback(frac, frame_id + 1, self.total_frames)
+                        except:
+                            pass
                 elif frame_id % 30 == 0:
                     progress = (frame_id / self.total_frames) * 100
                     logger.info(f"Progress: {progress:.1f}% (Frame {frame_id}/{self.total_frames})")
