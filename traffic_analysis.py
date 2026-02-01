@@ -310,6 +310,7 @@ class TrafficAnalyzer:
         # Cấu hình đếm xe
         self.counting_line_y = None  # Y-coordinate của line đếm
         self.counting_line_type = 'horizontal'  # 'horizontal' hoặc 'vertical'
+        self.counting_direction = 'down'  # 'down', 'up', or 'both'
         self.vehicle_count = 0  # Tổng số xe cắt qua line
         
         # Cấu hình tốc độ
@@ -332,9 +333,9 @@ class TrafficAnalyzer:
         if self.min_track_frames <= 1:
             return tracks
         
-        # Chỉ lọc track CỰC ngắn (< 5 frame) - có thể là noise
-        # Track >= 5 frame được coi là hợp lệ
-        min_threshold = min(5, self.min_track_frames)
+        # Chỉ lọc track CỰC ngắn (< 3 frame) - có thể là noise
+        # Track >= 3 frame được coi là hợp lệ (0.1 giây với 30 FPS)
+        min_threshold = min(3, self.min_track_frames)
         valid_tracks = [t for t in tracks if len(t.positions) >= min_threshold]
         
         # Log để debug
@@ -636,7 +637,7 @@ class TrafficAnalyzer:
     def detect_line_crossing(self):
         """
         Kiểm tra phương tiện nào vừa cắt qua counting line (CẢI TIẾN)
-        Hỗ trợ đếm 2 chiều: từ trên xuống VÀ từ dưới lên
+        Hỗ trợ đếm: 1 chiều (down/up) hoặc 2 chiều (both)
         
         Returns:
             List[int]: Danh sách track_id của xe vừa cắt qua
@@ -656,16 +657,28 @@ class TrafficAnalyzer:
             # Nếu chưa qua line mà bây giờ qua rồi
             if not track.crossed_line:
                 if self.counting_line_type == 'horizontal':
-                    # Line ngang: kiểm tra cả 2 chiều
-                    # Từ trên xuống (prev < line <= curr)
+                    crossed = False
+                    direction_text = ""
+                    
+                    # Kiểm tra hướng di chuyển
                     crossed_down = prev_pos[1] < self.counting_line_y <= curr_pos[1]
-                    # Từ dưới lên (prev > line >= curr)
                     crossed_up = prev_pos[1] > self.counting_line_y >= curr_pos[1]
                     
-                    if crossed_down or crossed_up:
+                    # Áp dụng logic theo counting_direction
+                    if self.counting_direction == 'down' and crossed_down:
+                        crossed = True
+                        direction_text = "↓"
+                    elif self.counting_direction == 'up' and crossed_up:
+                        crossed = True
+                        direction_text = "↑"
+                    elif self.counting_direction == 'both' and (crossed_down or crossed_up):
+                        crossed = True
+                        direction_text = "↓" if crossed_down else "↑"
+                    
+                    if crossed:
                         track.crossed_line = True
                         crossed_ids.append(track_id)
-                        logger.debug(f"🚗 Track {track_id} crossed line at Y={curr_pos[1]:.0f}")
+                        logger.info(f"🚗 Track {track_id} ({track.class_name}) crossed {direction_text} at Y={curr_pos[1]:.0f}")
         
         return crossed_ids
     
@@ -990,11 +1003,19 @@ class TrafficAnalyzer:
                 all_tracks = self.dead_tracks + list(self.tracks.values())
                 all_tracks = self.filter_valid_tracks(all_tracks)
                 
+                # LỌC: Chỉ lấy xe đã qua line (theo đúng hướng)
+                if self.counting_direction != 'both':
+                    all_tracks = [t for t in all_tracks if t.crossed_line]
+                
                 for track in all_tracks:
                     avg_speed = track.get_average_speed()
                     max_speed = track.get_max_speed()
                     num_frames = len(track.positions)
                     distance = 0.0
+                    
+                    # BỎ QUA xe có tốc độ không hợp lý (< 5 km/h hoặc 0)
+                    if avg_speed < 5.0 or max_speed < 5.0:
+                        continue
                     
                     if len(track.positions) > 1:
                         first_pos = track.positions[0]

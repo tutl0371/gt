@@ -108,8 +108,12 @@ with st.sidebar:
     if pixels_per_meter < 10 or pixels_per_meter > 100:
         st.warning(f"⚠️ Tỷ lệ {pixels_per_meter:.1f} px/m có vẻ không hợp lý! Thường: 20-60 px/m")
         st.caption("💡 Tips: Đo lại chiều dài xe trong video chính xác hơn")
+        st.error("⚠️ QUAN TRỌNG: Calibration sai sẽ khiến tốc độ không chính xác!")
     else:
         st.success(f"✓ Tỷ lệ hợp lý: {pixels_per_meter:.1f} px/m")
+    
+    if pixels_per_meter > 50:
+        st.warning("⚠️ pixels_per_meter cao → tốc độ sẽ thấp. Kiểm tra lại calibration!")
     
     with st.expander("📖 Hướng dẫn Calibration"):
         st.markdown("""
@@ -129,6 +133,21 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### Counting Line")
     counting_line_y = st.number_input("Y-coordinate (0 = mặc định)", min_value=0, max_value=4000, value=0)
+    
+    st.markdown("#### 🎯 Hướng Đếm (QUAN TRỌNG!)")
+    counting_direction = st.radio(
+        "Chọn hướng đếm xe:",
+        options=["Cả 2 chiều", "Chỉ từ trên xuống ↓", "Chỉ từ dưới lên ↑"],
+        index=1,  # Mặc định: chỉ từ trên xuống
+        help="Chọn hướng để tránh đếm nhầm xe ngược chiều"
+    )
+    
+    if counting_direction == "Cả 2 chiều":
+        st.info("ℹ️ Đếm tất cả xe qua line (cả 2 hướng)")
+    elif counting_direction == "Chỉ từ trên xuống ↓":
+        st.success("✓ Chỉ đếm xe đi từ trên xuống (hướng chính)")
+    else:
+        st.success("✓ Chỉ đếm xe đi từ dưới lên (hướng chính)")
 
 
 # ---------------------- HEADER ----------------------
@@ -316,6 +335,13 @@ if app.last_summary.get("detailed_stats"):
     if detailed_stats:
         df = pd.DataFrame(detailed_stats)
         
+        # FILTER: Loại bỏ xe tốc độ không hợp lý (< 5 km/h)
+        if 'avg_speed' in df.columns:
+            df['avg_speed'] = df['avg_speed'].astype(float)
+            df['max_speed'] = df['max_speed'].astype(float)
+            df = df[(df['avg_speed'] >= 5.0) & (df['max_speed'] >= 5.0)]
+            df = df.sort_values('avg_speed', ascending=False)
+        
         # Reorder and rename columns for display
         display_cols = {
             'vehicle_id': 'ID Xe',
@@ -325,11 +351,6 @@ if app.last_summary.get("detailed_stats"):
             'num_frames': 'Số Frame',
             'distance_pixels': 'Khoảng Cách (px)'
         }
-        
-        if 'avg_speed' in df.columns:
-            df['avg_speed'] = df['avg_speed'].astype(float)
-            df['max_speed'] = df['max_speed'].astype(float)
-            df = df.sort_values('avg_speed', ascending=False)
         
         # Display as table
         st.dataframe(
@@ -502,6 +523,17 @@ def run_analysis_thread(video_path: str):
         else:
             analyzer.set_counting_line()
             app.log("📍 Counting line mặc định")
+        
+        # Set counting direction
+        if counting_direction == "Chỉ từ trên xuống ↓":
+            analyzer.counting_direction = 'down'
+            app.log("🎯 Hướng đếm: Từ trên xuống ↓")
+        elif counting_direction == "Chỉ từ dưới lên ↑":
+            analyzer.counting_direction = 'up'
+            app.log("🎯 Hướng đếm: Từ dưới lên ↑")
+        else:
+            analyzer.counting_direction = 'both'
+            app.log("🎯 Hướng đếm: Cả 2 chiều ↕")
 
         # Calibration
         analyzer.set_calibration(
@@ -549,6 +581,11 @@ def run_analysis_thread(video_path: str):
             # Build comprehensive summary
             tracks = analyzer.dead_tracks + list(analyzer.tracks.values())
             tracks = analyzer.filter_valid_tracks(tracks)
+            
+            # LỌC: Chỉ đếm xe đã qua line (theo đúng hướng)
+            if analyzer.counting_direction != 'both':
+                tracks = [t for t in tracks if t.crossed_line]
+            
             total = len(tracks)
             
             # Collect all data
@@ -567,6 +604,11 @@ def run_analysis_thread(video_path: str):
             for track in tracks:
                 spd = track.get_average_speed()
                 max_spd = track.get_max_speed()
+                
+                # BỎ QUA xe tốc độ không hợp lý
+                if spd < 5.0 or max_spd < 5.0:
+                    continue
+                
                 all_speeds.append(spd)
                 
                 # Breakdown by class
@@ -623,8 +665,11 @@ def run_analysis_thread(video_path: str):
             avg = sum(all_speeds) / len(all_speeds) if all_speeds else 0.0
             mx = max(all_speeds) if all_speeds else 0.0
             
+            # Cập nhật lại total sau khi filter tốc độ
+            total_valid = len(detailed_stats)
+            
             app.last_summary = {
-                "total_vehicles": total,
+                "total_vehicles": total_valid,
                 "avg_speed": avg,
                 "max_speed": mx,
                 "vehicle_count": analyzer.vehicle_count,
@@ -697,8 +742,8 @@ if app.is_running:
     except Exception:
         pass
     
-    # Tối ưu refresh rate để giảm lag (3-5 FPS là đủ cho monitoring)
-    time.sleep(0.3)  # 3-4 FPS refresh rate - mượt mà hơn, ít lag
+    # Tối ưu refresh rate để giảm lag (2 FPS là đủ cho monitoring)
+    time.sleep(0.5)  # 2 FPS refresh rate - ổn định nhất, tối ưu lag
     st.rerun()
 
 
@@ -869,6 +914,9 @@ if app.last_summary and app.last_summary.get("total_vehicles", 0) > 0:
         # Create detailed vehicle list
         vehicle_list_data = []
         for v in sorted(detailed_stats, key=lambda x: float(x['avg_speed']), reverse=True):
+            # FILTER: Bỏ qua xe tốc độ không hợp lý
+            if float(v['avg_speed']) < 5.0 or float(v['max_speed']) < 5.0:
+                continue
             vehicle_list_data.append({
                 'ID': v['vehicle_id'],
                 'Loại Xe': v['class_name'].upper(),
